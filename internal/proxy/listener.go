@@ -26,6 +26,7 @@ type Listener struct {
 	log    *slog.Logger
 	dialer net.Dialer
 
+	rr       atomic.Uint64 // round-robin cursor over cfg.Primaries
 	nextID   atomic.Uint64 // session ids, for log correlation
 	sessions sync.WaitGroup
 }
@@ -96,15 +97,26 @@ func (l *Listener) Serve(ctx context.Context) error {
 	}
 }
 
-// dialPrimary connects to the primary.
-// TODO: rotate across all configured primaries and fail over on errors.
+// dialPrimary tries each primary once, starting at the round-robin cursor,
+// so a dead primary costs one dial timeout instead of a dropped client.
 func (l *Listener) dialPrimary(ctx context.Context, log *slog.Logger) (net.Conn, error) {
-	addr := l.cfg.Primaries[0]
-	conn, err := l.dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
+	primaries := l.cfg.Primaries
+	n := uint64(len(primaries))
+	start := l.rr.Add(1) - 1
+
+	var errs []error
+	for i := uint64(0); i < n; i++ {
+		addr := primaries[(start+i)%n]
+		conn, err := l.dialer.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			return conn, nil
+		}
 		l.stats.PrimaryDialFailures.Add(1)
 		log.Warn("primary dial failed", "primary", addr, "err", err)
-		return nil, err
+		errs = append(errs, err)
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return conn, nil
+	return nil, errors.Join(errs...)
 }

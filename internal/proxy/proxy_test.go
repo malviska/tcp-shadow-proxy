@@ -28,8 +28,22 @@ func TestRelaysBothDirections(t *testing.T) {
 	})
 }
 
+func TestFailsOverToNextPrimary(t *testing.T) {
+	primary := startServer(t, echo)
+	l := startProxy(t, config.Listener{Primaries: []string{closedAddr(t), primary}})
+
+	// The first session starts at the dead primary and fails over; the
+	// second starts at the live one.
+	for i := 0; i < 2; i++ {
+		roundTrip(t, dialProxy(t, l), "ping")
+	}
+	if got := l.stats.PrimaryDialFailures.Load(); got != 1 {
+		t.Fatalf("primary dial failures = %d, want 1", got)
+	}
+}
+
 func TestClosesClientWhenNoPrimaryIsReachable(t *testing.T) {
-	l := startProxy(t, config.Listener{Primaries: []string{closedAddr(t)}})
+	l := startProxy(t, config.Listener{Primaries: []string{closedAddr(t), closedAddr(t)}})
 
 	c := dialProxy(t, l)
 	if _, err := c.Read(make([]byte, 1)); err == nil || isTimeout(err) {
@@ -37,6 +51,34 @@ func TestClosesClientWhenNoPrimaryIsReachable(t *testing.T) {
 	}
 	if got := l.stats.PrimaryUnavailable.Load(); got != 1 {
 		t.Fatalf("primary unavailable = %d, want 1", got)
+	}
+	if got := l.stats.PrimaryDialFailures.Load(); got != 2 {
+		t.Fatalf("primary dial failures = %d, want 2", got)
+	}
+}
+
+func TestRoundRobinAcrossPrimaries(t *testing.T) {
+	greeter := func(id string) func(net.Conn) {
+		return func(c net.Conn) {
+			_, _ = c.Write([]byte(id))
+			_, _ = io.Copy(io.Discard, c)
+		}
+	}
+	a := startServer(t, greeter("A"))
+	b := startServer(t, greeter("B"))
+	l := startProxy(t, config.Listener{Primaries: []string{a, b}})
+
+	counts := map[string]int{}
+	for i := 0; i < 4; i++ {
+		c := dialProxy(t, l)
+		id := make([]byte, 1)
+		if _, err := io.ReadFull(c, id); err != nil {
+			t.Fatal(err)
+		}
+		counts[string(id)]++
+	}
+	if counts["A"] != 2 || counts["B"] != 2 {
+		t.Fatalf("sessions per primary = %v, want 2 each", counts)
 	}
 }
 
