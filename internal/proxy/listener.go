@@ -20,15 +20,23 @@ import (
 // Listener accepts client connections on one address and runs a session for
 // each of them.
 type Listener struct {
-	cfg    config.Listener
-	ln     net.Listener
-	stats  *metrics.Listener
-	log    *slog.Logger
-	dialer net.Dialer
+	cfg     config.Listener
+	ln      net.Listener
+	stats   *metrics.Listener
+	shadows []*shadowTarget
+	log     *slog.Logger
+	dialer  net.Dialer
 
 	rr       atomic.Uint64 // round-robin cursor over cfg.Primaries
 	nextID   atomic.Uint64 // session ids, for log correlation
 	sessions sync.WaitGroup
+}
+
+// shadowTarget is one configured shadow, shared by every session of a
+// listener.
+type shadowTarget struct {
+	addr  string
+	stats *metrics.Shadow
 }
 
 // NewListener binds cfg.Listen and returns a Listener ready to Serve.
@@ -44,12 +52,19 @@ func NewListener(cfg config.Listener, reg *metrics.Registry, log *slog.Logger) (
 		return nil, fmt.Errorf("listener %q: %w", cfg.Name, err)
 	}
 
+	stats := reg.NewListener(cfg.Name, cfg.Shadows)
+	shadows := make([]*shadowTarget, len(cfg.Shadows))
+	for i, addr := range cfg.Shadows {
+		shadows[i] = &shadowTarget{addr: addr, stats: stats.Shadows[i]}
+	}
+
 	return &Listener{
-		cfg:    cfg,
-		ln:     ln,
-		stats:  reg.NewListener(cfg.Name, cfg.Shadows),
-		log:    log.With("listener", cfg.Name),
-		dialer: net.Dialer{Timeout: time.Duration(cfg.DialTimeout)},
+		cfg:     cfg,
+		ln:      ln,
+		stats:   stats,
+		shadows: shadows,
+		log:     log.With("listener", cfg.Name),
+		dialer:  net.Dialer{Timeout: time.Duration(cfg.DialTimeout)},
 	}, nil
 }
 
@@ -78,7 +93,8 @@ func (l *Listener) Serve(ctx context.Context) error {
 
 	l.log.Info("listening",
 		"addr", l.ln.Addr().String(),
-		"primaries", l.cfg.Primaries)
+		"primaries", l.cfg.Primaries,
+		"shadows", l.cfg.Shadows)
 
 	for {
 		conn, err := l.ln.Accept()

@@ -12,8 +12,12 @@ import (
 	"time"
 )
 
-// DefaultDialTimeout applies when a listener leaves dial_timeout unset.
-const DefaultDialTimeout = 3 * time.Second
+// Defaults applied to listener fields left unset.
+const (
+	DefaultDialTimeout        = 3 * time.Second
+	DefaultShadowWriteTimeout = 5 * time.Second
+	DefaultShadowBufferBytes  = 256 << 10 // per shadow, per session
+)
 
 // Config is the top-level configuration file.
 type Config struct {
@@ -36,6 +40,11 @@ type Listener struct {
 
 	// DialTimeout bounds each connection attempt to a primary or shadow.
 	DialTimeout Duration `json:"dial_timeout"`
+	// ShadowWriteTimeout gives up on a shadow that stops reading.
+	ShadowWriteTimeout Duration `json:"shadow_write_timeout"`
+	// ShadowBufferBytes caps the bytes queued for one shadow in one session.
+	// Beyond it, that shadow's copy is dropped instead of slowing the client.
+	ShadowBufferBytes int `json:"shadow_buffer_bytes"`
 }
 
 // Duration is a time.Duration written in JSON as a string such as "5s".
@@ -103,6 +112,12 @@ func (l Listener) WithDefaults() Listener {
 	if l.DialTimeout == 0 {
 		l.DialTimeout = Duration(DefaultDialTimeout)
 	}
+	if l.ShadowWriteTimeout == 0 {
+		l.ShadowWriteTimeout = Duration(DefaultShadowWriteTimeout)
+	}
+	if l.ShadowBufferBytes == 0 {
+		l.ShadowBufferBytes = DefaultShadowBufferBytes
+	}
 	return l
 }
 
@@ -148,6 +163,9 @@ func (l Listener) Validate() error {
 		if err := checkAddr(addr, false); err != nil {
 			errs = append(errs, fmt.Errorf("shadow: %w", err))
 		}
+	}
+	if l.ShadowBufferBytes < 0 {
+		errs = append(errs, errors.New("shadow_buffer_bytes must not be negative"))
 	}
 	return errors.Join(errs...)
 }

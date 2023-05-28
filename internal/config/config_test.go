@@ -18,6 +18,12 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if time.Duration(l.DialTimeout) != DefaultDialTimeout {
 		t.Errorf("DialTimeout = %s", time.Duration(l.DialTimeout))
 	}
+	if time.Duration(l.ShadowWriteTimeout) != DefaultShadowWriteTimeout {
+		t.Errorf("ShadowWriteTimeout = %s", time.Duration(l.ShadowWriteTimeout))
+	}
+	if l.ShadowBufferBytes != DefaultShadowBufferBytes {
+		t.Errorf("ShadowBufferBytes = %d", l.ShadowBufferBytes)
+	}
 }
 
 func TestParseRejectsInvalidConfigs(t *testing.T) {
@@ -35,6 +41,7 @@ func TestParseRejectsInvalidConfigs(t *testing.T) {
 		{"unknown field", listener(`,"shadow":["10.0.0.2:3671"]`), `unknown field "shadow"`},
 		{"duration typo", listener(`,"dial_timeout":"3 seconds"`), "unknown unit"},
 		{"duration as number", listener(`,"dial_timeout":3`), "must be a string"},
+		{"negative buffer", listener(`,"shadow_buffer_bytes":-1`), "must not be negative"},
 		{
 			"duplicate listen",
 			`{"listeners":[{"name":"a","listen":":4500","primaries":["a:1"]},{"name":"b","listen":":4500","primaries":["a:1"]}]}`,

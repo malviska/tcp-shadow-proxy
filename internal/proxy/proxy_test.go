@@ -1,8 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"runtime"
@@ -25,6 +28,92 @@ func TestRelaysBothDirections(t *testing.T) {
 
 	eventually(t, "byte counters", func() bool {
 		return l.stats.BytesUpstream.Load() == 10 && l.stats.BytesDownstream.Load() == 10
+	})
+}
+
+func TestMirrorsClientBytesAndDiscardsShadowReplies(t *testing.T) {
+	primary := startServer(t, echo)
+	var rec recorder
+	shadow := startServer(t, func(c net.Conn) {
+		_, _ = c.Write([]byte("SHADOW REPLY"))
+		rec.handle(c)
+	})
+	l := startProxy(t, config.Listener{Primaries: []string{primary}, Shadows: []string{shadow}})
+
+	c := dialProxy(t, l)
+	roundTrip(t, c, "login;")
+	roundTrip(t, c, "position;")
+
+	// Only the primary's echo may reach the client.
+	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, err := c.Read(make([]byte, 64)); n > 0 || !isTimeout(err) {
+		t.Fatalf("client got bytes that did not come from the primary (n=%d, err=%v)", n, err)
+	}
+	c.Close()
+
+	eventually(t, "shadow stream", func() bool {
+		s := rec.snapshot()
+		return len(s) == 1 && string(s[0]) == "login;position;"
+	})
+}
+
+func TestUnreachableShadowDoesNotAffectClient(t *testing.T) {
+	primary := startServer(t, echo)
+	l := startProxy(t, config.Listener{Primaries: []string{primary}, Shadows: []string{closedAddr(t)}})
+
+	c := dialProxy(t, l)
+	for i := 0; i < 500; i++ {
+		roundTrip(t, c, fmt.Sprintf("frame-%d;", i))
+	}
+	eventually(t, "shadow failure counted", func() bool {
+		return l.stats.Shadows[0].Failures.Load() == 1
+	})
+}
+
+// The write timeout is set far beyond the test's duration, so the client can
+// only keep flowing because enqueueing for a shadow never blocks.
+func TestStalledShadowDoesNotBlockClient(t *testing.T) {
+	primary := startServer(t, echo)
+	shadow := stalledServer(t)
+	l := startProxy(t, config.Listener{
+		Primaries:          []string{primary},
+		Shadows:            []string{shadow},
+		ShadowWriteTimeout: config.Duration(time.Minute),
+		ShadowBufferBytes:  64 << 10,
+	})
+
+	// Far more than the stalled shadow's socket buffers can absorb.
+	payload := randomBytes(t, 32<<20)
+	c := dialProxy(t, l)
+	go func() { _, _ = c.Write(payload) }()
+
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(c, got); err != nil {
+		t.Fatalf("client traffic stalled behind the shadow: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("echoed bytes differ from what was sent")
+	}
+	if l.stats.Shadows[0].BytesDropped.Load() == 0 {
+		t.Fatal("expected the stalled shadow to drop bytes")
+	}
+}
+
+func TestStalledShadowIsGivenUpAfterWriteTimeout(t *testing.T) {
+	primary := startServer(t, echo)
+	shadow := stalledServer(t)
+	l := startProxy(t, config.Listener{
+		Primaries:          []string{primary},
+		Shadows:            []string{shadow},
+		ShadowWriteTimeout: config.Duration(100 * time.Millisecond),
+	})
+
+	c := dialProxy(t, l)
+	go func() { _, _ = c.Write(make([]byte, 32<<20)) }()
+	go func() { _, _ = io.Copy(io.Discard, c) }()
+
+	eventually(t, "stalled shadow given up", func() bool {
+		return l.stats.Shadows[0].Failures.Load() == 1
 	})
 }
 
@@ -88,7 +177,9 @@ func TestClientDisconnectReleasesEverything(t *testing.T) {
 		_, _ = io.Copy(c, c)
 		close(primaryClosed)
 	})
-	l := startProxy(t, config.Listener{Primaries: []string{primary}})
+	var rec recorder
+	shadow := startServer(t, rec.handle)
+	l := startProxy(t, config.Listener{Primaries: []string{primary}, Shadows: []string{shadow}})
 
 	before := settledGoroutines()
 	c := dialProxy(t, l)
@@ -100,6 +191,7 @@ func TestClientDisconnectReleasesEverything(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("primary connection was not closed")
 	}
+	eventually(t, "shadow connection closed", func() bool { return len(rec.snapshot()) == 1 })
 	eventually(t, "session released", func() bool { return l.stats.ConnectionsActive.Load() == 0 })
 	eventually(t, "goroutines released", func() bool { return runtime.NumGoroutine() <= before })
 }
@@ -143,6 +235,28 @@ func TestShutdownClosesActiveSessions(t *testing.T) {
 	if conn, err := net.Dial("tcp", l.Addr().String()); err == nil {
 		conn.Close()
 		t.Fatal("listener still accepting after shutdown")
+	}
+}
+
+func TestShadowQueueIsBoundedAndNeverBlocks(t *testing.T) {
+	target := &shadowTarget{addr: "unused:1", stats: &metrics.Shadow{}}
+	s := newShadow(target, 10, quietLog)
+
+	s.enqueue(make([]byte, 6))
+	s.enqueue(make([]byte, 6)) // 12 > 10: dropped
+	s.enqueue(make([]byte, 4)) // fits exactly
+
+	if s.size != 10 || len(s.pending) != 2 {
+		t.Fatalf("queued %d bytes in %d chunks, want 10 in 2", s.size, len(s.pending))
+	}
+	if d := target.stats.BytesDropped.Load(); d != 6 {
+		t.Fatalf("dropped %d bytes, want 6", d)
+	}
+
+	s.close()
+	s.enqueue(make([]byte, 1)) // after close: dropped
+	if d := target.stats.BytesDropped.Load(); d != 7 {
+		t.Fatalf("dropped %d bytes after close, want 7", d)
 	}
 }
 
@@ -211,6 +325,16 @@ func startServer(tb testing.TB, handle func(net.Conn)) string {
 	return ln.Addr().String()
 }
 
+// stalledServer accepts connections and never reads from them, until the
+// test ends.
+func stalledServer(tb testing.TB) string {
+	tb.Helper()
+	release := make(chan struct{})
+	addr := startServer(tb, func(net.Conn) { <-release })
+	tb.Cleanup(func() { close(release) }) // runs before startServer's cleanup
+	return addr
+}
+
 // closedAddr returns a local address that nothing listens on.
 func closedAddr(tb testing.TB) string {
 	tb.Helper()
@@ -235,6 +359,25 @@ func dialProxy(tb testing.TB, l *Listener) net.Conn {
 }
 
 func echo(c net.Conn) { _, _ = io.Copy(c, c) }
+
+// recorder is a shadow handler that keeps every stream it receives.
+type recorder struct {
+	mu      sync.Mutex
+	streams [][]byte
+}
+
+func (r *recorder) handle(c net.Conn) {
+	data, _ := io.ReadAll(c)
+	r.mu.Lock()
+	r.streams = append(r.streams, data)
+	r.mu.Unlock()
+}
+
+func (r *recorder) snapshot() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([][]byte(nil), r.streams...)
+}
 
 func roundTrip(tb testing.TB, c net.Conn, msg string) {
 	tb.Helper()
@@ -280,4 +423,13 @@ func settledGoroutines() int {
 func isTimeout(err error) bool {
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func randomBytes(tb testing.TB, n int) []byte {
+	tb.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		tb.Fatal(err)
+	}
+	return b
 }

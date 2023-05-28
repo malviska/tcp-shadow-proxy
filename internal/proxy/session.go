@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,8 +16,9 @@ import (
 // cheap while still moving bulk data efficiently.
 const readBufferSize = 16 << 10
 
-// serveConn runs one session. It dials a primary and relays both directions
-// until either side disconnects or the proxy shuts down.
+// serveConn runs one session. It dials a primary, relays both directions and
+// mirrors the client's bytes to every shadow until either side disconnects
+// or the proxy shuts down.
 func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 	start := time.Now()
 	log := l.log.With("session", l.nextID.Add(1), "client", client.RemoteAddr().String())
@@ -54,6 +56,17 @@ func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 	}()
 
 	var wg sync.WaitGroup
+	shadows := make([]*shadow, len(l.shadows))
+	for i, target := range l.shadows {
+		s := newShadow(target, l.cfg.ShadowBufferBytes, log)
+		shadows[i] = s
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.run(ctx, &l.dialer, time.Duration(l.cfg.ShadowWriteTimeout))
+		}()
+	}
+
 	var down int64
 	wg.Add(1)
 	go func() {
@@ -62,8 +75,11 @@ func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 		down, _ = l.relayDownstream(client, primary)
 	}()
 
-	up, upErr := l.relayUpstream(client, primary)
+	up, upErr := l.relayUpstream(client, primary, shadows)
 	closeBoth()
+	for _, s := range shadows {
+		s.close() // flush what is already queued, then disconnect
+	}
 	wg.Wait()
 
 	log.Debug("session closed",
@@ -73,12 +89,14 @@ func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 		"bytes_down", down)
 }
 
-// relayUpstream copies client -> primary.
+// relayUpstream copies client -> primary and hands each chunk to the shadows.
 //
 // The primary write is synchronous. A slow primary therefore slows the
 // client through normal TCP backpressure, and the read buffer is never
-// reused while a write from it is still pending.
-func (l *Listener) relayUpstream(client, primary net.Conn) (int64, error) {
+// reused while a write from it is still pending. Shadows get their own copy
+// after the primary has accepted the chunk, so they see exactly what the
+// primary saw, in order, and can never block this loop.
+func (l *Listener) relayUpstream(client, primary net.Conn, shadows []*shadow) (int64, error) {
 	buf := make([]byte, readBufferSize)
 	var total int64
 
@@ -90,6 +108,13 @@ func (l *Listener) relayUpstream(client, primary net.Conn) (int64, error) {
 			}
 			total += int64(n)
 			l.stats.BytesUpstream.Add(int64(n))
+
+			if len(shadows) > 0 {
+				mirror := bytes.Clone(buf[:n]) // one copy, shared read-only by every shadow
+				for _, s := range shadows {
+					s.enqueue(mirror)
+				}
+			}
 		}
 		if err != nil {
 			return total, err
