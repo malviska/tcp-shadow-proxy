@@ -3,10 +3,12 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"runtime"
 	"sync"
@@ -238,6 +240,86 @@ func TestShutdownClosesActiveSessions(t *testing.T) {
 	}
 }
 
+// Many sessions stream random data at the same time. Every byte must reach
+// the primary (checked through the echo) and the shadow intact and in
+// order. This is the regression test for a read buffer being reused while
+// an earlier chunk from it was still queued; run it with -race.
+func TestConcurrentSessionsKeepStreamsIntact(t *testing.T) {
+	primary := startServer(t, echo)
+	var rec recorder
+	shadow := startServer(t, rec.handle)
+	l := startProxy(t, config.Listener{
+		Primaries:         []string{primary},
+		Shadows:           []string{shadow},
+		ShadowBufferBytes: 8 << 20, // larger than a whole stream, so nothing may be dropped
+	})
+
+	const clients = 32
+	const streamSize = 256 << 10
+	want := make([][32]byte, clients)
+	errs := make(chan error, clients)
+	var wg sync.WaitGroup
+
+	for i := 0; i < clients; i++ {
+		i := i
+		stream := randomBytes(t, streamSize)
+		want[i] = sha256.Sum256(stream)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c, err := net.Dial("tcp", l.Addr().String())
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+
+			go func() { // write in random-sized pieces while reading the echo
+				for off := 0; off < len(stream); {
+					n := 1 + rand.Intn(4096)
+					if rest := len(stream) - off; n > rest {
+						n = rest
+					}
+					if _, err := c.Write(stream[off : off+n]); err != nil {
+						return
+					}
+					off += n
+				}
+			}()
+
+			got := make([]byte, len(stream))
+			if _, err := io.ReadFull(c, got); err != nil {
+				errs <- fmt.Errorf("client %d: %w", i, err)
+				return
+			}
+			if !bytes.Equal(got, stream) {
+				errs <- fmt.Errorf("client %d: echoed stream corrupted", i)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	eventually(t, "every shadow stream", func() bool { return len(rec.snapshot()) == clients })
+	got := map[[32]byte]int{}
+	for _, s := range rec.snapshot() {
+		got[sha256.Sum256(s)]++
+	}
+	for i, sum := range want {
+		if got[sum] == 0 {
+			t.Fatalf("shadow stream of client %d is missing or corrupted", i)
+		}
+		got[sum]--
+	}
+	if d := l.stats.Shadows[0].BytesDropped.Load(); d != 0 {
+		t.Fatalf("shadow dropped %d bytes, want 0", d)
+	}
+}
+
 func TestShadowQueueIsBoundedAndNeverBlocks(t *testing.T) {
 	target := &shadowTarget{addr: "unused:1", stats: &metrics.Shadow{}}
 	s := newShadow(target, 10, quietLog)
@@ -428,7 +510,7 @@ func isTimeout(err error) bool {
 func randomBytes(tb testing.TB, n int) []byte {
 	tb.Helper()
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := crand.Read(b); err != nil {
 		tb.Fatal(err)
 	}
 	return b
