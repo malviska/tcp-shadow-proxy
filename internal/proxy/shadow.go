@@ -88,6 +88,9 @@ func (s *shadow) run(ctx context.Context, dialer *net.Dialer, writeTimeout time.
 		s.fail(ctx, "dial", err)
 		return
 	}
+	if s.target.down.CompareAndSwap(true, false) {
+		s.log.Info("shadow reachable again")
+	}
 	// Abort a blocked write when the proxy shuts down.
 	finished := make(chan struct{})
 	defer close(finished)
@@ -153,5 +156,10 @@ func (s *shadow) fail(ctx context.Context, op string, err error) {
 		return
 	}
 	s.target.stats.Failures.Add(1)
-	s.log.Warn("shadow failed, mirroring stopped for this session", "op", op, "err", err)
+	if s.target.down.CompareAndSwap(false, true) {
+		s.log.Warn("shadow failed, mirroring stopped for this session; repeats are logged at debug level",
+			"op", op, "err", err)
+	} else {
+		s.log.Debug("shadow failed, mirroring stopped for this session", "op", op, "err", err)
+	}
 }

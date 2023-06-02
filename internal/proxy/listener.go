@@ -37,6 +37,10 @@ type Listener struct {
 type shadowTarget struct {
 	addr  string
 	stats *metrics.Shadow
+	// down is set while the shadow is failing. It only decides log levels:
+	// the first failure is a warning, repeats are debug, and a recovery is
+	// logged once, so a dead staging server cannot flood the logs.
+	down atomic.Bool
 }
 
 // NewListener binds cfg.Listen and returns a Listener ready to Serve.
