@@ -40,6 +40,9 @@ type Listener struct {
 
 	// DialTimeout bounds each connection attempt to a primary or shadow.
 	DialTimeout Duration `json:"dial_timeout"`
+	// IdleTimeout closes sessions whose client sends nothing for this long.
+	// Zero disables it.
+	IdleTimeout Duration `json:"idle_timeout"`
 	// ShadowWriteTimeout gives up on a shadow that stops reading.
 	ShadowWriteTimeout Duration `json:"shadow_write_timeout"`
 	// ShadowBufferBytes caps the bytes queued for one shadow in one session.

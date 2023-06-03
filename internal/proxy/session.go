@@ -97,10 +97,14 @@ func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 // after the primary has accepted the chunk, so they see exactly what the
 // primary saw, in order, and can never block this loop.
 func (l *Listener) relayUpstream(client, primary net.Conn, shadows []*shadow) (int64, error) {
+	idle := time.Duration(l.cfg.IdleTimeout)
 	buf := make([]byte, readBufferSize)
 	var total int64
 
 	for {
+		if idle > 0 {
+			_ = client.SetReadDeadline(time.Now().Add(idle))
+		}
 		n, err := client.Read(buf)
 		if n > 0 {
 			if _, werr := primary.Write(buf[:n]); werr != nil {
@@ -146,9 +150,12 @@ func (l *Listener) relayDownstream(client, primary net.Conn) (int64, error) {
 // closeReason turns the error that ended the client->primary direction into
 // a short label for the session log.
 func closeReason(err error) string {
+	var netErr net.Error
 	switch {
 	case err == nil, errors.Is(err, io.EOF):
 		return "client closed"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "idle timeout"
 	case errors.Is(err, net.ErrClosed):
 		return "primary closed or proxy shutting down"
 	default:

@@ -209,6 +209,25 @@ func TestPrimaryDisconnectClosesClient(t *testing.T) {
 	eventually(t, "session released", func() bool { return l.stats.ConnectionsActive.Load() == 0 })
 }
 
+func TestIdleTimeoutClosesSilentClients(t *testing.T) {
+	primary := startServer(t, echo)
+	l := startProxy(t, config.Listener{
+		Primaries:   []string{primary},
+		IdleTimeout: config.Duration(100 * time.Millisecond),
+	})
+
+	c := dialProxy(t, l)
+	roundTrip(t, c, "hi")
+
+	start := time.Now()
+	if _, err := c.Read(make([]byte, 1)); err == nil || isTimeout(err) {
+		t.Fatalf("expected the proxy to close the idle client, got err=%v", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("idle client closed after %s, want about 100ms", waited)
+	}
+}
+
 func TestShutdownClosesActiveSessions(t *testing.T) {
 	primary := startServer(t, echo)
 	l, err := NewListener(config.Listener{Listen: "127.0.0.1:0", Primaries: []string{primary}}, metrics.NewRegistry(), quietLog)

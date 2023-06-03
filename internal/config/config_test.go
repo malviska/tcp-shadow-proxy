@@ -24,6 +24,9 @@ func TestParseAppliesDefaults(t *testing.T) {
 	if l.ShadowBufferBytes != DefaultShadowBufferBytes {
 		t.Errorf("ShadowBufferBytes = %d", l.ShadowBufferBytes)
 	}
+	if l.IdleTimeout != 0 {
+		t.Errorf("IdleTimeout = %s, want disabled", time.Duration(l.IdleTimeout))
+	}
 }
 
 func TestParseRejectsInvalidConfigs(t *testing.T) {
@@ -41,6 +44,7 @@ func TestParseRejectsInvalidConfigs(t *testing.T) {
 		{"unknown field", listener(`,"shadow":["10.0.0.2:3671"]`), `unknown field "shadow"`},
 		{"duration typo", listener(`,"dial_timeout":"3 seconds"`), "unknown unit"},
 		{"duration as number", listener(`,"dial_timeout":3`), "must be a string"},
+		{"negative duration", listener(`,"idle_timeout":"-1s"`), "must not be negative"},
 		{"negative buffer", listener(`,"shadow_buffer_bytes":-1`), "must not be negative"},
 		{
 			"duplicate listen",
