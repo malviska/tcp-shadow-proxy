@@ -21,7 +21,9 @@ const (
 
 // Config is the top-level configuration file.
 type Config struct {
-	Listeners []Listener `json:"listeners"`
+	// MetricsAddr serves /metrics and /healthz when set, e.g. ":9100".
+	MetricsAddr string     `json:"metrics_addr"`
+	Listeners   []Listener `json:"listeners"`
 }
 
 // Listener describes one listening address and where its traffic goes.
@@ -131,6 +133,12 @@ func (c *Config) Validate() error {
 	}
 
 	var errs []error
+	if c.MetricsAddr != "" {
+		if err := checkAddr(c.MetricsAddr, true); err != nil {
+			errs = append(errs, fmt.Errorf("metrics_addr: %w", err))
+		}
+	}
+
 	names := make(map[string]bool)
 	listens := make(map[string]bool)
 	for i, l := range c.Listeners {

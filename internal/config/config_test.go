@@ -46,6 +46,7 @@ func TestParseRejectsInvalidConfigs(t *testing.T) {
 		{"duration as number", listener(`,"dial_timeout":3`), "must be a string"},
 		{"negative duration", listener(`,"idle_timeout":"-1s"`), "must not be negative"},
 		{"negative buffer", listener(`,"shadow_buffer_bytes":-1`), "must not be negative"},
+		{"bad metrics address", `{"metrics_addr":"9100","listeners":[{"listen":":4500","primaries":["a:1"]}]}`, "metrics_addr"},
 		{
 			"duplicate listen",
 			`{"listeners":[{"name":"a","listen":":4500","primaries":["a:1"]},{"name":"b","listen":":4500","primaries":["a:1"]}]}`,
