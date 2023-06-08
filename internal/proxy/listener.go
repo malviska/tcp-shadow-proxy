@@ -100,14 +100,30 @@ func (l *Listener) Serve(ctx context.Context) error {
 		"primaries", l.cfg.Primaries,
 		"shadows", l.cfg.Shadows)
 
+	var backoff time.Duration
 	for {
 		conn, err := l.ln.Accept()
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			return err
+			// Transient failures such as running out of file descriptors:
+			// back off instead of spinning on Accept.
+			backoff *= 2
+			if backoff == 0 {
+				backoff = 5 * time.Millisecond
+			}
+			if backoff > time.Second {
+				backoff = time.Second
+			}
+			l.log.Error("accept failed", "err", err, "retry_in", backoff)
+			select {
+			case <-time.After(backoff):
+			case <-ctx.Done():
+			}
+			continue
 		}
+		backoff = 0
 
 		l.sessions.Add(1)
 		go func() {
