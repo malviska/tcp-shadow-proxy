@@ -29,6 +29,17 @@ func TestParseAppliesDefaults(t *testing.T) {
 	}
 }
 
+func TestExampleConfigIsValid(t *testing.T) {
+	cfg, err := Load("../../examples/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := cfg.Listeners[0]
+	if l.Name != "demo" || len(l.Shadows) != 1 || time.Duration(l.IdleTimeout) != 10*time.Minute {
+		t.Fatalf("unexpected example config: %+v", l)
+	}
+}
+
 func TestParseRejectsInvalidConfigs(t *testing.T) {
 	listener := func(fields string) string {
 		return `{"listeners":[{"listen":":4500","primaries":["10.0.0.1:3670"]` + fields + `}]}`

@@ -1,0 +1,15 @@
+{
+  "metrics_addr": ":9100",
+  "listeners": [
+    {
+      "name": "demo",
+      "listen": ":9000",
+      "primaries": ["127.0.0.1:9001"],
+      "shadows": ["127.0.0.1:9002"],
+      "dial_timeout": "2s",
+      "idle_timeout": "10m",
+      "shadow_write_timeout": "5s",
+      "shadow_buffer_bytes": 262144
+    }
+  ]
+}
