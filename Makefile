@@ -2,7 +2,7 @@ BINARY  := shadowproxy
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test cover lint run demo clean
+.PHONY: build test cover lint run demo docker clean
 
 build: ## Build bin/shadowproxy
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/shadowproxy
@@ -23,6 +23,9 @@ demo: ## Start the toy primary (:9001) and shadow (:9002)
 
 run: ## Run the proxy with the example config
 	go run ./cmd/shadowproxy -config examples/config.json -log-level debug
+
+docker: ## Build the container image
+	docker build --build-arg VERSION=$(VERSION) -t $(BINARY):$(VERSION) .
 
 clean:
 	rm -rf bin coverage.out
