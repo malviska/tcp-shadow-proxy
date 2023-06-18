@@ -36,6 +36,7 @@ func run(args []string) error {
 	configPath := fs.String("config", "config.json", "path to the JSON config file")
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	logJSON := fs.Bool("log-json", false, "write logs as JSON")
+	shutdownTimeout := fs.Duration("shutdown-timeout", 10*time.Second, "how long to wait for sessions to close on SIGINT/SIGTERM")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -122,13 +123,25 @@ func run(args []string) error {
 	<-ctx.Done()
 	stop() // restore default signal handling: a second Ctrl-C exits at once
 	log.Info("shutting down, closing sessions")
-	wg.Wait()
-	log.Info("all sessions closed")
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	var shutdownErr error
+	select {
+	case <-done:
+		log.Info("all sessions closed")
+	case <-time.After(*shutdownTimeout):
+		shutdownErr = fmt.Errorf("sessions still open after %s", *shutdownTimeout)
+	}
 
 	if metricsSrv != nil {
 		sctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = metricsSrv.Shutdown(sctx)
 	}
-	return nil
+	return shutdownErr
 }
