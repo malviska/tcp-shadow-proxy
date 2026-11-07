@@ -3,11 +3,10 @@ package proxy
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"sync"
 	"time"
-
-	"golang.org/x/exp/slog"
 )
 
 // shadow mirrors one session's client bytes to one shadow upstream.
@@ -91,16 +90,7 @@ func (s *shadow) run(ctx context.Context, dialer *net.Dialer, writeTimeout time.
 	if s.target.down.CompareAndSwap(true, false) {
 		s.log.Info("shadow reachable again")
 	}
-	// Abort a blocked write when the proxy shuts down.
-	finished := make(chan struct{})
-	defer close(finished)
-	go func() {
-		select {
-		case <-ctx.Done():
-			conn.Close()
-		case <-finished:
-		}
-	}()
+	defer context.AfterFunc(ctx, func() { conn.Close() })() // abort writes on shutdown
 
 	// Read and discard whatever the shadow sends back. Its replies must never
 	// reach the client, and reading them keeps the shadow from blocking on a

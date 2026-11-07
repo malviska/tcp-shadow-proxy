@@ -8,7 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
+	"log/slog"
+	"math/rand/v2"
 	"net"
 	"runtime"
 	"sync"
@@ -17,7 +18,6 @@ import (
 
 	"github.com/malviska/tcp-shadow-proxy/internal/config"
 	"github.com/malviska/tcp-shadow-proxy/internal/metrics"
-	"golang.org/x/exp/slog"
 )
 
 func TestRelaysBothDirections(t *testing.T) {
@@ -64,7 +64,7 @@ func TestUnreachableShadowDoesNotAffectClient(t *testing.T) {
 	l := startProxy(t, config.Listener{Primaries: []string{primary}, Shadows: []string{closedAddr(t)}})
 
 	c := dialProxy(t, l)
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		roundTrip(t, c, fmt.Sprintf("frame-%d;", i))
 	}
 	eventually(t, "shadow failure counted", func() bool {
@@ -125,7 +125,7 @@ func TestFailsOverToNextPrimary(t *testing.T) {
 
 	// The first session starts at the dead primary and fails over; the
 	// second starts at the live one.
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		roundTrip(t, dialProxy(t, l), "ping")
 	}
 	if got := l.stats.PrimaryDialFailures.Load(); got != 1 {
@@ -160,7 +160,7 @@ func TestRoundRobinAcrossPrimaries(t *testing.T) {
 	l := startProxy(t, config.Listener{Primaries: []string{a, b}})
 
 	counts := map[string]int{}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		c := dialProxy(t, l)
 		id := make([]byte, 1)
 		if _, err := io.ReadFull(c, id); err != nil {
@@ -183,7 +183,7 @@ func TestClientDisconnectReleasesEverything(t *testing.T) {
 	shadow := startServer(t, rec.handle)
 	l := startProxy(t, config.Listener{Primaries: []string{primary}, Shadows: []string{shadow}})
 
-	before := settledGoroutines()
+	before := runtime.NumGoroutine()
 	c := dialProxy(t, l)
 	roundTrip(t, c, "data")
 	c.Close()
@@ -279,8 +279,7 @@ func TestConcurrentSessionsKeepStreamsIntact(t *testing.T) {
 	errs := make(chan error, clients)
 	var wg sync.WaitGroup
 
-	for i := 0; i < clients; i++ {
-		i := i
+	for i := range clients {
 		stream := randomBytes(t, streamSize)
 		want[i] = sha256.Sum256(stream)
 		wg.Add(1)
@@ -296,10 +295,7 @@ func TestConcurrentSessionsKeepStreamsIntact(t *testing.T) {
 
 			go func() { // write in random-sized pieces while reading the echo
 				for off := 0; off < len(stream); {
-					n := 1 + rand.Intn(4096)
-					if rest := len(stream) - off; n > rest {
-						n = rest
-					}
+					n := min(1+rand.IntN(4096), len(stream)-off)
 					if _, err := c.Write(stream[off : off+n]); err != nil {
 						return
 					}
@@ -503,22 +499,6 @@ func eventually(tb testing.TB, what string, cond func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-}
-
-// settledGoroutines returns the goroutine count once it stops changing, so
-// goroutines that were just started, such as Serve's shutdown watcher, are
-// part of a test's baseline.
-func settledGoroutines() int {
-	n := runtime.NumGoroutine()
-	for i := 0; i < 100; i++ {
-		time.Sleep(10 * time.Millisecond)
-		m := runtime.NumGoroutine()
-		if m == n {
-			return n
-		}
-		n = m
-	}
-	return n
 }
 
 func isTimeout(err error) bool {

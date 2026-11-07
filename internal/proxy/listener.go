@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/malviska/tcp-shadow-proxy/internal/config"
 	"github.com/malviska/tcp-shadow-proxy/internal/metrics"
-	"golang.org/x/exp/slog"
 )
 
 // Listener accepts client connections on one address and runs a session for
@@ -83,16 +83,8 @@ func (l *Listener) Close() error { return l.ln.Close() }
 // listening socket and every open session, and returns once all of them
 // have finished.
 func (l *Listener) Serve(ctx context.Context) error {
-	// Closing the listening socket is what unblocks Accept on shutdown.
-	served := make(chan struct{})
-	defer close(served)
-	go func() {
-		select {
-		case <-ctx.Done():
-			l.ln.Close()
-		case <-served:
-		}
-	}()
+	stop := context.AfterFunc(ctx, func() { l.ln.Close() })
+	defer stop()
 	defer l.sessions.Wait()
 
 	l.log.Info("listening",
@@ -109,13 +101,7 @@ func (l *Listener) Serve(ctx context.Context) error {
 			}
 			// Transient failures such as running out of file descriptors:
 			// back off instead of spinning on Accept.
-			backoff *= 2
-			if backoff == 0 {
-				backoff = 5 * time.Millisecond
-			}
-			if backoff > time.Second {
-				backoff = time.Second
-			}
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
 			l.log.Error("accept failed", "err", err, "retry_in", backoff)
 			select {
 			case <-time.After(backoff):
@@ -141,7 +127,7 @@ func (l *Listener) dialPrimary(ctx context.Context, log *slog.Logger) (net.Conn,
 	start := l.rr.Add(1) - 1
 
 	var errs []error
-	for i := uint64(0); i < n; i++ {
+	for i := range n {
 		addr := primaries[(start+i)%n]
 		conn, err := l.dialer.DialContext(ctx, "tcp", addr)
 		if err == nil {
