@@ -50,10 +50,7 @@ func (l *Listener) serveConn(ctx context.Context, client net.Conn) {
 			primary.Close()
 		})
 	}
-	go func() {
-		<-ctx.Done()
-		closeBoth()
-	}()
+	defer context.AfterFunc(ctx, closeBoth)()
 
 	var wg sync.WaitGroup
 	shadows := make([]*shadow, len(l.shadows))

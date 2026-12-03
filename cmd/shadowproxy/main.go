@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -18,7 +19,6 @@ import (
 	"github.com/malviska/tcp-shadow-proxy/internal/config"
 	"github.com/malviska/tcp-shadow-proxy/internal/metrics"
 	"github.com/malviska/tcp-shadow-proxy/internal/proxy"
-	"golang.org/x/exp/slog"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -110,7 +110,6 @@ func run(args []string) error {
 	log.Info("shadowproxy started", "version", version, "listeners", len(listeners))
 	var wg sync.WaitGroup
 	for _, l := range listeners {
-		l := l
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
